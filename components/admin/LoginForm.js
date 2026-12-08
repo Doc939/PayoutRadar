@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { createClient } from "../../lib/supabase/client";
+import { authClient } from "../../lib/auth/client";
 
 export default function LoginForm() {
   const [email, setEmail] = useState("");
@@ -14,14 +14,12 @@ export default function LoginForm() {
     e.preventDefault();
     setError("");
     setLoading(true);
-    const supabase = createClient();
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    setLoading(false);
-    if (error) {
-      setError(error.message);
-      return;
-    }
-    router.refresh();
+    try {
+      const { error } = await authClient.signIn.email({ email, password });
+      if (error) { setError(error.message || 'Unable to sign in.'); return; }
+      router.refresh();
+    } catch { setError('Unable to connect. Please try again.'); }
+    finally { setLoading(false); }
   }
 
   return (
@@ -54,6 +52,9 @@ export default function LoginForm() {
           {loading ? "Signing in…" : "Sign in"}
         </button>
       </form>
+      <p style={{ marginTop: 12 }}>
+        <a href="/admin/forgot-password" className="muted">Forgot password?</a>
+      </p>
     </main>
   );
 }

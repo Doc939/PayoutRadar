@@ -1,15 +1,10 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getFirm, getFirms } from "../../../lib/firms-data";
+import { getFirm } from "../../../lib/firms-data";
 import { trustLabel } from "../../../lib/firms";
 import TrustRadar from "../../../components/TrustRadar";
 
-export const revalidate = 60;
-
-export async function generateStaticParams() {
-  const firms = await getFirms();
-  return firms.map((f) => ({ slug: f.slug }));
-}
+export const dynamic = 'force-dynamic';
 
 export async function generateMetadata({ params }) {
   const { slug } = await params;

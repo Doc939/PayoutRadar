@@ -1,34 +1,5 @@
-import { createServerClient } from "@supabase/ssr";
-import { NextResponse } from "next/server";
-
-export async function middleware(request) {
-  let supabaseResponse = NextResponse.next({ request });
-
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-    {
-      cookies: {
-        getAll() {
-          return request.cookies.getAll();
-        },
-        setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-          supabaseResponse = NextResponse.next({ request });
-          cookiesToSet.forEach(({ name, value, options }) =>
-            supabaseResponse.cookies.set(name, value, options)
-          );
-        },
-      },
-    }
-  );
-
-  // Touching getUser() refreshes the session cookie if it's expired.
-  await supabase.auth.getUser();
-
-  return supabaseResponse;
-}
-
-export const config = {
-  matcher: ["/admin/:path*"],
-};
+import { NextResponse } from 'next/server';
+// Auth is handled by the same-origin Neon SDK proxy. Every protected page and
+// mutation checks its session server-side; this middleware grants no access.
+export function middleware() { return NextResponse.next(); }
+export const config = { matcher: ['/admin/:path*'] };

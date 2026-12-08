@@ -2,7 +2,7 @@ import Link from "next/link";
 import { getFirms } from "../lib/firms-data";
 import FirmTable from "../components/FirmTable";
 
-export const revalidate = 60;
+export const dynamic = 'force-dynamic';
 
 export default async function Home() {
   const firms = await getFirms();

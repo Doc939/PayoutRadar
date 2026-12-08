@@ -7,7 +7,7 @@ export const metadata = {
   description: "Current verified discount codes for futures and forex prop firms.",
 };
 
-export const revalidate = 60;
+export const dynamic = 'force-dynamic';
 
 export default async function Offers() {
   const firms = await getFirms();

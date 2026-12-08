@@ -1,118 +1,74 @@
 "use server";
+import { revalidatePath } from 'next/cache';
+import { randomUUID } from 'node:crypto';
+import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import { database } from '../../lib/db';
+import { getAuth } from '../../lib/auth/server';
+import { requireAdmin } from '../../lib/auth/admin';
+import { FIRM_COLUMNS, parseFirmFields, validSlug } from '../../lib/firm-fields.mjs';
 
-import { revalidatePath } from "next/cache";
-import { createClient } from "../../lib/supabase/server";
-
-// All writes rely on Postgres RLS (only role='admin' can insert/update/delete),
-// so even if this action were called by a non-admin, the database rejects it.
-
-function parseFirmFields(formData) {
-  const num = (v) => (v === "" || v == null ? null : Number(v));
-  const csv = (v) =>
-    (v || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-  return {
-    slug: formData.get("slug")?.trim(),
-    name: formData.get("name")?.trim(),
-    markets: csv(formData.get("markets")),
-    country: formData.get("country")?.trim() || null,
-    founded: num(formData.get("founded")),
-    price_from: num(formData.get("priceFrom")),
-    max_allocation: formData.get("maxAllocation")?.trim() || null,
-    payout_split: formData.get("payoutSplit")?.trim() || null,
-    payout_frequency: formData.get("payoutFrequency")?.trim() || null,
-    drawdown_type: formData.get("drawdownType")?.trim() || null,
-    consistency_rule: formData.get("consistencyRule")?.trim() || null,
-    min_trading_days: num(formData.get("minTradingDays")),
-    platforms: csv(formData.get("platforms")),
-    promo_discount: formData.get("promoDiscount")?.trim() || null,
-    promo_code: formData.get("promoCode")?.trim() || null,
-    affiliate_url: formData.get("affiliateUrl")?.trim() || "#",
-    score_payout_reliability: num(formData.get("scorePayoutReliability")),
-    score_rule_transparency: num(formData.get("scoreRuleTransparency")),
-    score_dispute_handling: num(formData.get("scoreDisputeHandling")),
-    blurb: formData.get("blurb")?.trim() || null,
-    sort_order: num(formData.get("sortOrder")) ?? 0,
-  };
+function refresh(slug, oldSlug) {
+  for (const path of ['/admin','/','/offers',...(slug?[`/firms/${slug}`]:[]),...(oldSlug?[`/firms/${oldSlug}`]:[])]) revalidatePath(path);
 }
-
+function safeError(error) {
+  if (['Unauthorized','Forbidden'].includes(error.message)) return { error: 'Admin access required.' };
+  if (error.code === '23505') return { error: 'This slug already exists.' };
+  return { error: 'Unable to save changes. Check the fields and try again.' };
+}
 export async function createFirm(formData) {
-  const supabase = await createClient();
-  const fields = parseFirmFields(formData);
-
-  if (!fields.slug || !fields.name) {
-    return { error: "Slug and name are required." };
-  }
-
-  const { error } = await supabase.from("firms").insert(fields);
-  if (error) return { error: error.message };
-
-  revalidatePath("/admin");
-  revalidatePath("/");
-  revalidatePath("/offers");
-  return { success: true };
+  try {
+    await requireAdmin();
+    const fields=parseFirmFields(formData);
+    await database().query(`INSERT INTO public.firms (${FIRM_COLUMNS.join(',')}) VALUES (${FIRM_COLUMNS.map((_,i)=>`$${i+1}`).join(',')})`,FIRM_COLUMNS.map(k=>fields[k]));
+    refresh(fields.slug); return {success:true};
+  } catch(error) { return safeError(error); }
 }
-
 export async function updateFirm(originalSlug, formData) {
-  const supabase = await createClient();
-  const fields = parseFirmFields(formData);
-
-  const { error } = await supabase.from("firms").update(fields).eq("slug", originalSlug);
-  if (error) return { error: error.message };
-
-  revalidatePath("/admin");
-  revalidatePath("/");
-  revalidatePath("/offers");
-  revalidatePath(`/firms/${originalSlug}`);
-  if (fields.slug !== originalSlug) revalidatePath(`/firms/${fields.slug}`);
-  return { success: true };
+  try {
+    await requireAdmin();
+    if (!validSlug(originalSlug)) throw new Error('Invalid slug');
+    const fields=parseFirmFields(formData);
+    const result=await database().query(`UPDATE public.firms SET ${FIRM_COLUMNS.map((k,i)=>`${k}=$${i+1}`).join(',')},updated_at=now() WHERE slug=$${FIRM_COLUMNS.length+1}`, [...FIRM_COLUMNS.map(k=>fields[k]),originalSlug]);
+    if (!result.rowCount) return {error:'Firm not found.'};
+    refresh(fields.slug,originalSlug); return {success:true};
+  } catch(error) { return safeError(error); }
 }
-
 export async function deleteFirm(slug) {
-  const supabase = await createClient();
-  const { error } = await supabase.from("firms").delete().eq("slug", slug);
-  if (error) return { error: error.message };
-
-  revalidatePath("/admin");
-  revalidatePath("/");
-  revalidatePath("/offers");
-  return { success: true };
+  try {
+    await requireAdmin();
+    if (!validSlug(slug)) throw new Error('Invalid slug');
+    const result=await database().query('DELETE FROM public.firms WHERE slug=$1',[slug]);
+    if (!result.rowCount) return {error:'Firm not found.'};
+    refresh(slug); return {success:true};
+  } catch(error) { return safeError(error); }
 }
-
 export async function uploadFirmLogo(slug, formData) {
-  const supabase = await createClient();
-  const file = formData.get("logo");
-  if (!file || file.size === 0) return { error: "No file provided." };
-
-  const ext = file.name.split(".").pop();
-  const path = `${slug}.${ext}`;
-
-  const { error: uploadError } = await supabase.storage
-    .from("firm-logos")
-    .upload(path, file, { upsert: true, cacheControl: "3600" });
-  if (uploadError) return { error: uploadError.message };
-
-  const { data } = supabase.storage.from("firm-logos").getPublicUrl(path);
-  const logoUrl = `${data.publicUrl}?t=${Date.now()}`; // cache-bust on re-upload
-
-  const { error: updateError } = await supabase
-    .from("firms")
-    .update({ logo_url: logoUrl })
-    .eq("slug", slug);
-  if (updateError) return { error: updateError.message };
-
-  revalidatePath("/admin");
-  revalidatePath("/");
-  revalidatePath("/offers");
-  revalidatePath(`/firms/${slug}`);
-  return { success: true, logoUrl };
+  try {
+    await requireAdmin();
+    if (!validSlug(slug)) throw new Error('Invalid slug');
+    const file=formData.get('logo');
+    const extensions={'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/gif':'gif'};
+    if (!file || typeof file.arrayBuffer!=='function' || file.size<=0 || file.size>1024*1024 || !extensions[file.type]) return {error:'Use a PNG, JPEG, WebP or GIF under 1 MB.'};
+    const {rows}=await database().query('SELECT slug FROM public.firms WHERE slug=$1',[slug]);
+    if (!rows.length) return {error:'Firm not found.'};
+    if (!process.env.AWS_ENDPOINT_URL_S3) throw new Error('Storage unavailable');
+    const bytes=Buffer.from(await file.arrayBuffer());
+    // Check the signature as well as the browser-provided MIME type; no SVG/HTML.
+    const signature = file.type==='image/png' ? bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])) :
+      file.type==='image/jpeg' ? bytes[0]===255 && bytes[1]===216 && bytes[2]===255 :
+      file.type==='image/gif' ? ['GIF87a','GIF89a'].includes(bytes.subarray(0,6).toString()) :
+      bytes.subarray(0,4).toString()==='RIFF' && bytes.subarray(8,12).toString()==='WEBP';
+    if (!signature) return {error:'Invalid image file.'};
+    const key=`${slug}/${randomUUID()}.${extensions[file.type]}`;
+    const bucket='firm-logos';
+    const s3=new S3Client({forcePathStyle:true});
+    await s3.send(new PutObjectCommand({Bucket:bucket,Key:key,Body:bytes,ContentType:file.type,CacheControl:'public, max-age=31536000, immutable'}));
+    const logoUrl=`${process.env.AWS_ENDPOINT_URL_S3.replace(/\/$/,'')}/${bucket}/${key}`;
+    await database().query('UPDATE public.firms SET logo_url=$1,updated_at=now() WHERE slug=$2',[logoUrl,slug]);
+    refresh(slug); return {success:true,logoUrl};
+  } catch(error) { return safeError(error); }
 }
-
 export async function signOut() {
-  const supabase = await createClient();
-  await supabase.auth.signOut();
-  revalidatePath("/admin");
+  await getAuth().signOut();
+  refresh();
 }

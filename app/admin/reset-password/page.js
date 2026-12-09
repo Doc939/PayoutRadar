@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { authClient } from "../../../lib/auth/client";
 
 export default function ResetPasswordPage() {
@@ -11,14 +11,23 @@ export default function ResetPasswordPage() {
   const [complete, setComplete] = useState(false);
   const [loading, setLoading] = useState(false);
 
+  // Read the token exactly once. The effect runs twice in development (React
+  // Strict Mode); without this guard the second run finds the already-cleaned
+  // URL, wipes the token and shows "invalid or expired" for a valid link.
+  const linkRead = useRef(false);
+
   useEffect(() => {
+    if (linkRead.current) return;
+    linkRead.current = true;
     const query = new URLSearchParams(window.location.search);
     const resetToken = query.get("token") || "";
     setToken(resetToken);
     if (query.has("error") || !resetToken) {
       setError("This reset link is invalid or expired. Request a new one.");
     }
-    window.history.replaceState(null, "", window.location.pathname);
+    if (window.location.search) {
+      window.history.replaceState(null, "", window.location.pathname);
+    }
   }, []);
 
   async function handleSubmit(event) {
